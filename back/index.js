@@ -141,6 +141,8 @@ app.get("/api/search", async (req, res) => {
   }
 });
 
+
+
 /* ------------------------- 상품 목록 ------------------------- */
 
 app.get("/api/products/all", async (req, res) => {
@@ -236,20 +238,29 @@ app.post("/api/productadd", upload.single("img"), async (req, res) => {
 /* ------------------------- 상품 상세 ------------------------- */
 
 app.get("/api/products/:id", async (req, res) => {
-  const id = req.params.id;
-
   try {
     const rows = await pool.query(
-      "SELECT * FROM product WHERE product_id = ?",
-      [id]
+      `
+      SELECT 
+        p.*,
+        c.name AS category_name
+      FROM product p
+      LEFT JOIN category c
+        ON p.category_id = c.category_id
+      WHERE p.product_id = ?
+      `,
+      [req.params.id]
     );
 
-    if (rows.length === 0)
+    if (rows.length === 0) {
       return res.json({ success: false, message: "상품 없음" });
+    }
 
-    return res.json({ success: true, data: rows[0] });
+    res.json({ success: true, data: rows[0] });
+
   } catch (err) {
-    return res.status(500).json({ success: false, message: "DB 오류" });
+    console.error("❌ 상품 상세 조회 오류:", err);
+    res.status(500).json({ success: false, message: "DB 오류" });
   }
 });
 
@@ -274,12 +285,10 @@ app.put("/api/product-edit/:id", upload.single("img"), async (req, res) => {
     search_tags
   } = req.body;
 
-  // 이미지가 새로 업로드되었으면 경로 저장
   const imgPath = req.file ? "/uploads/" + req.file.filename : null;
 
   try {
-    // 기존 데이터를 업데이트 (이미지 업데이트 포함)
-    const query = `
+    let query = `
       UPDATE product SET
         name = ?,
         price = ?,
@@ -294,11 +303,9 @@ app.put("/api/product-edit/:id", upload.single("img"), async (req, res) => {
         longevity = ?,
         sillage = ?,
         search_tags = ?
-        ${imgPath ? `, img = '${imgPath}'` : ""}
-      WHERE product_id = ?
     `;
 
-    await pool.query(query, [
+    const params = [
       name,
       price,
       category_id,
@@ -311,11 +318,28 @@ app.put("/api/product-edit/:id", upload.single("img"), async (req, res) => {
       perfume_type,
       longevity,
       sillage,
-      search_tags,
-      id,
-    ]);
+      search_tags
+    ];
 
-    res.json({ success: true, message: "상품 수정 완료!" });
+    // ✅ 이미지가 있을 때만 추가
+    if (imgPath) {
+      query += `, img = ?`;
+      params.push(imgPath);
+    }
+
+    query += ` WHERE product_id = ?`;
+    params.push(id);
+
+    await pool.query(query, params);
+
+    // 👉 수정 후 최신 데이터 반환 (프론트 안정화)
+    const updated = await pool.query(
+      "SELECT * FROM product WHERE product_id = ?",
+      [id]
+    );
+
+    res.json({ success: true, data: updated[0] });
+
   } catch (err) {
     console.error("❌ 상품 수정 실패:", err);
     res.status(500).json({ success: false, message: "DB 오류 발생" });
@@ -528,7 +552,7 @@ ${JSON.stringify(ctx, null, 2)}
 `;
 
     const completion = await openai.chat.completions.create({
-      model: "gpt-4o-mini", 
+      model: "gpt-4o-mini",
       messages: [
         { role: "system", content: "너는 향수 쇼핑몰 상담원 AI이다." },
         { role: "user", content: prompt }
@@ -753,16 +777,16 @@ app.post("/api/order/create", async (req, res) => {
     return res.status(400).json({ success: false, message: "배송 정보 누락" });
   }
 
-  if (!['kakaopay','naverpay','card','bank'].includes(paymentMethod)) {
+  if (!['kakaopay', 'naverpay', 'card', 'bank'].includes(paymentMethod)) {
     return res.status(400).json({ success: false, message: "유효하지 않은 결제 수단" });
   }
 
   let conn;
-  
+
   try {
     conn = await pool.getConnection();
     console.log("✅ DB 연결 성공");
-    
+
     await conn.beginTransaction();
     console.log("✅ 트랜잭션 시작");
 
@@ -833,8 +857,95 @@ app.post("/api/order/create", async (req, res) => {
   }
 });
 
+/* ------------------------- 관리자용 ------------------------- */
+app.get("/admin/orders", async (req, res) => {
+  try {
+    const rows = await pool.query(`
+      SELECT
+        o.order_id,
+        o.order_number,
+        o.member_id,
+        m.name AS member_name,
+        o.total_amount,
+        o.status,
+        o.order_status,
+        o.order_date
+      FROM orders o
+      JOIN member m ON o.member_id = m.member_id
+      ORDER BY o.order_date DESC
+    `);
+
+    res.json({ success: true, data: rows });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false });
+  }
+});
+// 관리자 주문 상태 변경
+app.put("/admin/order/status", async (req, res) => {
+  const { order_id, status } = req.body;
+
+  try {
+    await pool.query(
+      "UPDATE orders SET status = ? WHERE order_id = ?",
+      [status, order_id]
+    );
+    res.json({ success: true });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false });
+  }
+});
+
+// 관리자 배송 상태 변경
+app.put("/admin/order/delivery", async (req, res) => {
+  const { order_id, order_status } = req.body;
+
+  try {
+    await pool.query(
+      "UPDATE orders SET order_status = ? WHERE order_id = ?",
+      [order_status, order_id]
+    );
+    res.json({ success: true });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false });
+  }
+});
+
+
+/* ------------------------- 관리자용 검색 기능 ------------------------- */
+
+app.get("/admin/search", async (req, res) => {
+  const { keyword } = req.query;
+
+  try {
+    const rows = await pool.query(`
+      SELECT
+        o.order_id,
+        o.order_number,
+        o.member_id,
+        m.name AS member_name,
+        o.total_amount,
+        o.order_status,
+        o.order_date
+      FROM orders o
+      JOIN member m ON o.member_id = m.member_id
+      WHERE m.name LIKE ?
+      ORDER BY o.order_date DESC
+    `, [`%${keyword}%`]);
+
+    res.json({ success: true, data: rows });
+  } catch (err) {
+    res.status(500).json({ success: false });
+  }
+});
+
+
+
 // 서버 시작 (맨 마지막!)
 app.listen(8080, "0.0.0.0", () => {
   console.log("🚀 서버 실행 중: http://0.0.0.0:8080");
   console.log("📁 Static files: http://0.0.0.0:8080/uploads");
 });
+

@@ -4,13 +4,6 @@ import "../component/mypage.css";
 import { useNavigate, useLocation } from "react-router-dom";
 
 const API_URL = "http://192.168.0.224:8080";
-const ORDER_STATUS_TEXT = {
-  pending: "결제 대기",
-  paid: "결제 완료",
-  shipping: "배송 중",
-  completed: "배송 완료",
-  cancel: "주문 취소",
-};
 
 function Mypage() {
   const navigate = useNavigate();
@@ -25,6 +18,9 @@ function Mypage() {
   const [openReviewList, setOpenReviewList] = useState(false);
   const [openQuestionList, setOpenQuestionList] = useState(false);
   const [openQuestionIndex, setOpenQuestionIndex] = useState(null);
+  const [editingOrderId, setEditingOrderId] = useState(null);
+  const isAdmin = localStorage.getItem("role") === "ADMIN";
+
 
   //검색어 처리(관리자 용)
   const location = useLocation();
@@ -36,6 +32,11 @@ function Mypage() {
   const [searchInput, setSearchInput] = useState("");   // 입력창 검색어
   const [products, setProducts] = useState([]);         // 검색된 상품 리스트
 
+  const ORDER_STATUS_KR = {
+    ready: "결제 완료",
+    shipping: "출고 처리 중",
+    done: "주문 완료",
+  };
 
   // 로그인 체크 + 데이터 로드
   useEffect(() => {
@@ -64,17 +65,13 @@ function Mypage() {
     setQuestions(JSON.parse(localStorage.getItem("questions")) || []);
   }, []);
 
-
   // ⭐⭐⭐ 7) 관리자 검색 API 실행(useEffect는 반드시 return 위에!)
-
-
   useEffect(() => {
     // ADMIN이 아니면 실행하지 않음
-
     if (localStorage.getItem("role") !== "ADMIN") return;
     if (!searchKeyword) return;
 
-    fetch(`http://192.168.0.224:8080/api/check-users?keyword=${searchKeyword}`)
+    fetch(`${API_URL}/api/check-users?keyword=${searchKeyword}`)
       .then(res => res.json())
       .then(data => {
         if (data.success) {
@@ -84,20 +81,19 @@ function Mypage() {
       .catch(err => console.log("검색 에러:", err));
   }, [searchKeyword]);
 
-
   function search() {
     if (!searchInput.trim()) return alert("검색어를 입력하세요!");
-
     // ⭐ URL에 검색어를 넣어서 state 업데이트
     navigate(`/mypage?keyword=${searchInput}`);
   }
 
-
-
-
   // 로그아웃
   const handleLogout = () => {
     localStorage.setItem("login", "false");
+    localStorage.setItem("role", "null");
+    localStorage.removeItem("member_id");
+    localStorage.removeItem("user_id");
+    localStorage.removeItem("user");
     alert("로그아웃 되었습니다.");
     navigate("/main");
     navigate(0);
@@ -105,23 +101,9 @@ function Mypage() {
 
   const handleOrderClick = (orderId) => navigate(`/order/${orderId}`);
 
+  // ✅ 반품/교환 버튼 클릭 시 Returns 페이지로 이동
   const handleReturn = (orderId, productId, type) => {
-    if (!window.confirm(`${type} 신청을 진행하시겠습니까?`)) return;
-
-    const updatedOrders = orders.map((order) => {
-      if (order.id !== orderId) return order;
-
-      const updatedItems = order.items.map((item) =>
-        item.productId === productId
-          ? { ...item, returnStatus: `${type}신청중` }
-          : item
-      );
-
-      return { ...order, items: updatedItems };
-    });
-
-    setOrders(updatedOrders);
-    localStorage.setItem(`${userId}_orders`, JSON.stringify(updatedOrders));
+    navigate(`/returns?orderId=${orderId}&productId=${productId}&type=${type}`);
   };
 
   const handleDeleteReview = (reviewId) => {
@@ -159,7 +141,7 @@ function Mypage() {
                 ) : (
                   orders.map((order) => (
                     <div className="card-item" key={order.id}>
-                      <p><strong>주문번호:</strong> {order.orderNumber}</p>
+                      <p><strong>주문번호:</strong> {order.id}</p>
 
                       <div className="order-items">
                         {order.items.map((item) => (
@@ -167,9 +149,9 @@ function Mypage() {
                             <p className="item-name">{item.productName}</p>
 
                             <p>
-                              <strong>배송 상태:</strong>
+                              <strong>배송:</strong>{" "}
                               <span className={`status-${order.status}`}>
-                               {ORDER_STATUS_TEXT[order.status] || order.status}
+                                {ORDER_STATUS_KR[order.status] || order.status}
                               </span>
                             </p>
 
@@ -202,15 +184,10 @@ function Mypage() {
                       </div>
 
                       <p className="order-total">
-                        총 금액: {order.total.toLocaleString()}원
+                        총 금액: {order.total?.toLocaleString() || 0}원
                       </p>
 
-                      <button
-                        className="mypage-btn"
-                        onClick={() => handleOrderClick(order.id)}
-                      >
-                        상세보기
-                      </button>
+                    
                     </div>
                   ))
                 )}
@@ -221,8 +198,13 @@ function Mypage() {
           {/* 내가 쓴 리뷰 */}
           <section className="mypage-section">
             <h3 className="mypage-section-title" onClick={() => setOpenReviewList(!openReviewList)}>
-              내가 쓴 리뷰 {openReviewList ? "▲" : "▼"}
+              내가 작성한 리뷰 {openReviewList ? "▲" : "▼"}
             </h3>
+            {/* <ReviewSection
+              userId={userId}
+              myPageMode={true}
+            /> */}
+
 
             {openReviewList && (
               <div className="card-list">
@@ -315,7 +297,7 @@ function Mypage() {
       )}
 
       {/* ================= ADMIN 화면 ================= */}
-      {localStorage.getItem("role") === "ADMIN" && (
+      {isAdmin && (
         <>
           <h2>관리자 페이지</h2>
 
@@ -333,10 +315,123 @@ function Mypage() {
               {products.map((item) => (
                 <div key={item.member_id} className="admin-product-card">
                   <h4>{item.name}</h4>
+                </div>
+              ))}
+            </div>
+          )}
+
+
+          {/* ================= ADMIN 주문내역 ================= */}
+
+
+          <h3 style={{ marginTop: "40px" }}>주문 내역</h3>
+
+          {adminOrders.length > 0 ? (
+            <div className="admin-search-grid">
+              {adminOrders.map(order => (
+                <div key={order.order_id} className="admin-product-card">
+
+                  <p><strong>주문번호:</strong> {order.order_number}</p>
+                  <p><strong>구매자:</strong> {order.member_name}</p>
+                  <p><strong>금액:</strong> {order.total_amount.toLocaleString()}원</p>
+
+                  {/* ✅ 주문 상태 변경 */}
+                  <p>
+                    <strong>주문 상태:</strong>{" "}
+                    {editingOrderId === order.order_id ? (
+                      <select
+                        value={order.status}
+                        onChange={async (e) => {
+                          const newStatus = e.target.value;
+
+                          await fetch(`${API_URL}/admin/order/status`, {
+                            method: "PUT",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              order_id: order.order_id,
+                              status: newStatus,
+                            }),
+                          });
+
+                          setAdminOrders(prev =>
+                            prev.map(o =>
+                              o.order_id === order.order_id
+                                ? { ...o, status: newStatus }
+                                : o
+                            )
+                          );
+                        }}
+                      >
+                        <option value="ready">결제 완료</option>
+                        <option value="shipping">출고 처리 중</option>
+                        <option value="done">주문 완료</option>
+                      </select>
+                    ) : (
+                      <span>{ORDER_STATUS_KR[order.status]}</span>
+                    )}
+                  </p>
+
+                  {/* ✅ 배송 상태 변경 */}
+                  <p>
+                    <strong>배송 상태:</strong>{" "}
+                    {editingOrderId === order.order_id ? (
+                      <select
+                        value={order.order_status}
+                        onChange={async (e) => {
+                          const newStatus = e.target.value;
+
+                          await fetch(`${API_URL}/admin/order/delivery`, {
+                            method: "PUT",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              order_id: order.order_id,
+                              order_status: newStatus,
+                            }),
+                          });
+
+                          setAdminOrders(prev =>
+                            prev.map(o =>
+                              o.order_id === order.order_id
+                                ? { ...o, order_status: newStatus }
+                                : o
+                            )
+                          );
+                        }}
+                      >
+                        <option value="pending">상품 준비중</option>
+                        <option value="paid">배송 준비 완료</option>
+                        <option value="shipping">배송 중</option>
+                        <option value="completed">배송 완료</option>
+                        <option value="cancel">주문 취소</option>
+                      </select>
+                    ) : (
+                      <span>{ORDER_STATUS_TEXT[order.order_status]}</span>
+                    )}
+                  </p>
+
+                  <div className="admin-order-actions">
+                    {editingOrderId === order.order_id ? (
+                      <button
+                        className="mypage-btn"
+                        onClick={() => setEditingOrderId(null)}
+                      >
+                        저장
+                      </button>
+                    ) : (
+                      <button
+                        className="mypage-btn"
+                        onClick={() => setEditingOrderId(order.order_id)}
+                      >
+                        수정
+                      </button>
+                    )}
+                  </div>
 
                 </div>
               ))}
             </div>
+          ) : (
+            <p>주문 내역이 없습니다.</p>
           )}
         </>
       )}
